@@ -108,3 +108,29 @@ def test_no_thinking_level_leaves_options_unset():
 
 def test_bridge_error_is_exception():
     assert issubclass(BridgeError, Exception)
+
+
+def test_extra_high_falls_back_to_high(capsys):
+    # SDK 0.1.6 ThinkingLevel has no EXTRA_HIGH; maximum-thinking requests
+    # must degrade to the highest available level, not to none.
+    config = build_agent_config(
+        vertex_cfg(), "gemini-3.5-flash:extra_high", agentic=False, cwd="/repo"
+    )
+    text_target = next(t for t in config.models if t.name == "gemini-3.5-flash")
+    assert text_target.endpoint.options is not None
+    assert text_target.endpoint.options.thinking_level.value == "high"
+    assert "falling back to 'high'" in capsys.readouterr().err
+
+
+async def test_run_prompt_wraps_construction_errors(monkeypatch):
+    import agy_acp.sdk_runner as sdk_runner
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("bad config shape")
+
+    monkeypatch.setattr(sdk_runner, "build_agent_config", boom)
+    with pytest.raises(BridgeError, match="bad config shape"):
+        async for _ in sdk_runner.run_prompt(
+            api_cfg(), "gemini-3.5-flash", agentic=False, cwd="/repo", prompt="hi"
+        ):
+            pass

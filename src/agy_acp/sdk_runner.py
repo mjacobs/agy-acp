@@ -88,12 +88,25 @@ def _apply_thinking_level(config: LocalAgentConfig, thinking: str) -> None:
     ``config.models`` (a list of ModelTarget) at construction time, each with an
     endpoint (GeminiAPIEndpoint or VertexEndpoint) that carries an ``options``
     field. We patch the thinking level onto those endpoints after construction.
-    If the SDK's internal shape changes (alpha) or the level is unknown, degrade
-    gracefully: warn on stderr and run without thinking rather than failing a
-    review.
+    A level unknown to the SDK's ThinkingLevel enum (e.g. ``extra_high`` on SDK
+    0.1.6) falls back to HIGH: a user asking for maximum thinking must get the
+    highest available, not none. If the SDK's internal shape changes (alpha),
+    degrade gracefully: warn on stderr and run without thinking rather than
+    failing a review.
     """
     try:
-        options = GeminiModelOptions(thinking_level=ThinkingLevel(thinking))
+        try:
+            # Attempt the requested level first: forward-compatible with SDK
+            # versions that add new levels (e.g. EXTRA_HIGH).
+            level = ThinkingLevel(thinking)
+        except ValueError:
+            level = ThinkingLevel.HIGH
+            print(
+                f"agy-acp: thinking level {thinking!r} not supported by SDK; "
+                "falling back to 'high'",
+                file=sys.stderr,
+            )
+        options = GeminiModelOptions(thinking_level=level)
         targets = config.models or []
         applied = False
         for target in targets:
@@ -117,8 +130,8 @@ def _apply_thinking_level(config: LocalAgentConfig, thinking: str) -> None:
 async def run_prompt(
     cfg: BridgeConfig, model_id: str, agentic: bool, cwd: str, prompt: str
 ) -> AsyncIterator[str]:
-    config = build_agent_config(cfg, model_id, agentic, cwd)
     try:
+        config = build_agent_config(cfg, model_id, agentic, cwd)
         async with Agent(config) as agent:
             response = await agent.chat(prompt)
             async for token in response:
