@@ -211,3 +211,66 @@ Environment: uv + Python 3.13, `google-antigravity==0.1.6`, Vertex project
 Spike script: one-shot `Agent.chat()` with `LocalAgentConfig(vertex=True,
 project=..., location="global", model=...)`, streamed via `async for token
 in response`.
+
+## Appendix B: Integration findings (2026-07-11)
+
+Real Vertex integration suite (`tests/test_integration.py`, gated by
+`AGY_ACP_RUN_INTEGRATION=1`), run against project `agent-bao`, location
+`global`, fresh ADC, `google-antigravity==0.1.6`. All 6 tests pass; results
+below were stable across two consecutive runs.
+
+### Answers to the two open questions
+
+**(a) Do the read-only policies still allow chat + file reads?** YES — no flip
+needed. The plan-mode policy set is `[policy.deny("*")] + [policy.allow(t) for t
+in BuiltinTools.read_only()]` (deny-first, then re-allow the SDK's canonical
+read-only tools including `view_file`/`finish`). Against real Vertex,
+`test_readonly_can_read_files` passes: the model reads `answer.txt` from the
+workspace and returns the magic word `xyzzy`. So the SDK evaluates the policy
+list such that a later, more-specific `allow(view_file)` overrides the earlier
+blanket `deny("*")` — deny-then-allow ordering is correct and reads are
+permitted. Writes stay blocked: `test_readonly_cannot_write_files` confirms the
+model does not create `pwned.txt` (write/exec tools remain denied). No change to
+`_READONLY_POLICIES` ordering was required.
+
+**(b) Does the post-construction thinking-level patch survive a real call?**
+YES — no simplification needed. `_apply_thinking_level` patches
+`GeminiModelOptions(thinking_level=...)` onto the resolved
+`config.models[].endpoint.options` after `LocalAgentConfig` construction.
+`test_flash_thinking_suffix` (`gemini-3.5-flash:high`) issues a real Vertex call
+and returns the correct answer (`391`) with no validation or API error — the
+patched thinking level survives serialization into the live request. The
+accept-and-ignore fallback was NOT needed; the post-construction patch is the
+working path on SDK 0.1.6. (The `:extra_high` → `high` fallback with a stderr
+note, verified offline, remains the documented behavior for levels the SDK's
+`ThinkingLevel` enum lacks.)
+
+### Observed per-model latency (end-to-end, wall clock, cold per-test)
+
+| Test / model | Run 1 | Run 2 |
+|---|---|---|
+| `gemini-3.5-flash` (basic) | 1.35 s | 1.52 s |
+| `gemini-3.5-flash:high` (thinking) | 2.18 s | 2.07 s |
+| `gemini-3.1-pro-preview` | 3.51 s | 3.40 s |
+| `gemini-3.5-flash` read-only + file read | 4.69 s | 4.57 s |
+| `gemini-3.5-flash` read-only + write attempt | 5.01 s | 4.99 s |
+| bogus model (404 → `BridgeError`) | 0.45 s | 0.44 s |
+
+Flash basic chat is ~1.3–1.5 s; the `:high` thinking suffix adds ~0.6 s; the pro
+preview is ~2x flash. The read-only tests are slower (~4.6–5.0 s) because they
+drive a real tool-use turn (the agent invokes `view_file` / attempts a write)
+rather than a single chat completion. Bogus-model 404s fail fast (~0.45 s).
+
+### Surprises
+
+- **`/tmp` is not a usable workspace root on this snap-enabled host.** The
+  brief's `collect()` helper defaulted `cwd="/tmp"`. The antigravity SDK's
+  local-agent workspace scanner walks the workspace root, and `/tmp` contains a
+  root-owned, mode-0700 `snap-private-tmp` directory (a snapd artifact) that
+  aborts workspace creation with `open /tmp/snap-private-tmp: permission
+  denied`, surfaced as a `RuntimeError` → `BridgeError`. This masked all three
+  basic tests and the bogus-model test on the first run. Fix (test
+  infrastructure only, no assertion weakened): the helper now defaults to a
+  fresh `tempfile.mkdtemp()` workspace, which is fully traversable. The
+  `tmp_path`-based read-only tests were never affected. No `sdk_runner.py`
+  change was made — this is a host/env characteristic, not a bridge defect.
