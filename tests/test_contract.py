@@ -150,6 +150,29 @@ async def test_unknown_model_value_accepted_at_set_time():
         await _shutdown(proc)
 
 
+async def test_unknown_session_surfaces_invalid_params_over_wire():
+    """A prompt against an unknown session must reach the client as a JSON-RPC
+    error whose message names the reason (not a generic "Internal error"), with
+    the invalid_params code (-32602)."""
+    proc = await _spawn(ENV)
+    notifications = []
+    try:
+        await rpc(proc, 0, "initialize", {"protocolVersion": 1})
+        await read_until_id(proc, 0, notifications)
+        await rpc(proc, 1, "session/prompt", {
+            "sessionId": "does-not-exist",
+            "prompt": [{"type": "text", "text": "hi"}],
+        })
+        resp = await read_until_id(proc, 1, notifications)
+        assert "error" in resp, f"expected a JSON-RPC error, got: {resp}"
+        error = resp["error"]
+        assert error["code"] == -32602, error
+        assert "unknown session" in error["message"], error
+        assert "unknown session" in error.get("data", {}).get("details", ""), error
+    finally:
+        await _shutdown(proc)
+
+
 async def test_prompt_error_surfaces_message_over_wire():
     """A BridgeError raised during session/prompt must reach the client as a
     JSON-RPC error whose message carries the real SDK text (not a generic

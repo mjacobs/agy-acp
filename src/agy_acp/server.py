@@ -39,6 +39,18 @@ MODE_AUTO_APPROVE = "auto-approve"
 MODEL_OPTION_ID = "model"
 
 
+def _invalid_params(message: str) -> RequestError:
+    """Build an ``invalid_params`` (-32602) error carrying a readable message.
+
+    acp's connection.py wraps an uncaught exception (e.g. a bare ``ValueError``)
+    into a generic "Internal error" and only tucks ``str(exc)`` under
+    ``data.details``. Constructing the RequestError ourselves — with the real
+    text as the JSON-RPC ``message`` and mirrored in ``data.details`` — matches
+    the prompt-path pattern so clients read the actual reason.
+    """
+    return RequestError(-32602, message, {"details": message})
+
+
 @dataclass
 class _Session:
     cwd: str
@@ -88,7 +100,7 @@ class BridgeAgent(Agent):
     ) -> SetSessionModeResponse:
         session = self._require_session(session_id)
         if mode_id not in (MODE_PLAN, MODE_AUTO_APPROVE):
-            raise ValueError(f"unknown mode: {mode_id}")
+            raise _invalid_params(f"unknown mode: {mode_id}")
         session.mode = mode_id
         return SetSessionModeResponse()
 
@@ -97,7 +109,7 @@ class BridgeAgent(Agent):
     ) -> SetSessionConfigOptionResponse:
         session = self._require_session(session_id)
         if config_id != MODEL_OPTION_ID:
-            raise ValueError(f"unknown config option: {config_id}")
+            raise _invalid_params(f"unknown config option: {config_id}")
         session.model_id = str(value)
         return SetSessionConfigOptionResponse(
             config_options=[self._model_option(session.model_id)]
@@ -149,7 +161,7 @@ class BridgeAgent(Agent):
     def _require_session(self, session_id: str) -> _Session:
         session = self._sessions.get(session_id)
         if session is None:
-            raise ValueError(f"unknown session: {session_id}")
+            raise _invalid_params(f"unknown session: {session_id}")
         return session
 
 

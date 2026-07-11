@@ -150,6 +150,46 @@ async def test_unknown_session_rejected():
         await agent.prompt(session_id="nope", prompt=[{"type": "text", "text": "x"}])
 
 
+async def test_unknown_session_raises_invalid_params_request_error():
+    from acp.exceptions import RequestError
+
+    agent, _, _ = make_agent()
+    with pytest.raises(RequestError) as excinfo:
+        await agent.prompt(session_id="nope", prompt=[{"type": "text", "text": "x"}])
+    err = excinfo.value
+    assert err.code == -32602
+    assert "unknown session" in str(err)
+    assert "unknown session" in err.data["details"]
+
+
+async def test_unknown_mode_raises_invalid_params_request_error():
+    from acp.exceptions import RequestError
+
+    agent, _, _ = make_agent()
+    sess = await new_session(agent)
+    with pytest.raises(RequestError) as excinfo:
+        await agent.set_session_mode(session_id=sess.session_id, mode_id="bogus")
+    err = excinfo.value
+    assert err.code == -32602
+    assert "unknown mode: bogus" in str(err)
+    assert "unknown mode: bogus" in err.data["details"]
+
+
+async def test_unknown_config_option_raises_invalid_params_request_error():
+    from acp.exceptions import RequestError
+
+    agent, _, _ = make_agent()
+    sess = await new_session(agent)
+    with pytest.raises(RequestError) as excinfo:
+        await agent.set_config_option(
+            config_id="nonsense", session_id=sess.session_id, value="x"
+        )
+    err = excinfo.value
+    assert err.code == -32602
+    assert "unknown config option: nonsense" in str(err)
+    assert "unknown config option: nonsense" in err.data["details"]
+
+
 async def test_fake_output_runner():
     from agy_acp.main import make_runner
 
