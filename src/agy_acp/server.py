@@ -1,0 +1,145 @@
+"""BridgeAgent: the ACP server surface.
+
+Implements exactly the subset roborev's acp_agent.go exercises:
+initialize, session/new, session/set_mode, session/set_config_option,
+session/prompt. One SDK chat call per prompt.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import uuid4
+
+from acp import (
+    Agent,
+    InitializeResponse,
+    NewSessionResponse,
+    PromptResponse,
+    text_block,
+    update_agent_message,
+)
+from acp.schema import (
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
+    SessionMode,
+    SessionModeState,
+    SetSessionConfigOptionResponse,
+    SetSessionModeResponse,
+)
+
+from agy_acp.config import BridgeConfig
+from agy_acp.models import expand_model_options
+from agy_acp.sdk_runner import run_prompt
+
+MODE_PLAN = "plan"
+MODE_AUTO_APPROVE = "auto-approve"
+MODEL_OPTION_ID = "model"
+
+
+@dataclass
+class _Session:
+    cwd: str
+    mode: str = MODE_PLAN
+    model_id: str = ""
+    fields: dict = field(default_factory=dict)
+
+
+class BridgeAgent(Agent):
+    def __init__(self, config: BridgeConfig, runner=run_prompt) -> None:
+        self._config = config
+        self._runner = runner
+        self._sessions: dict[str, _Session] = {}
+        self._conn = None
+
+    def on_connect(self, conn) -> None:
+        self._conn = conn
+
+    async def initialize(
+        self, protocol_version: int, **kwargs: Any
+    ) -> InitializeResponse:
+        return InitializeResponse(protocol_version=protocol_version)
+
+    async def new_session(self, cwd: str, **kwargs: Any) -> NewSessionResponse:
+        session_id = uuid4().hex
+        default_model = self._config.models[0]
+        self._sessions[session_id] = _Session(cwd=cwd, model_id=default_model)
+
+        modes = SessionModeState(
+            current_mode_id=MODE_PLAN,
+            available_modes=[
+                SessionMode(id=MODE_PLAN, name="Plan (read-only)"),
+                SessionMode(id=MODE_AUTO_APPROVE, name="Auto-approve (agentic)"),
+            ],
+        )
+        model_option = self._model_option(default_model)
+        return NewSessionResponse(
+            session_id=session_id, modes=modes, config_options=[model_option]
+        )
+
+    async def set_session_mode(
+        self, session_id: str, mode_id: str, **kwargs: Any
+    ) -> SetSessionModeResponse:
+        session = self._require_session(session_id)
+        if mode_id not in (MODE_PLAN, MODE_AUTO_APPROVE):
+            raise ValueError(f"unknown mode: {mode_id}")
+        session.mode = mode_id
+        return SetSessionModeResponse()
+
+    async def set_config_option(
+        self, config_id: str, session_id: str, value: str | bool, **kwargs: Any
+    ) -> SetSessionConfigOptionResponse:
+        session = self._require_session(session_id)
+        if config_id != MODEL_OPTION_ID:
+            raise ValueError(f"unknown config option: {config_id}")
+        session.model_id = str(value)
+        return SetSessionConfigOptionResponse(
+            config_options=[self._model_option(session.model_id)]
+        )
+
+    async def prompt(
+        self, session_id: str, prompt: list, **kwargs: Any
+    ) -> PromptResponse:
+        session = self._require_session(session_id)
+        text = _prompt_text(prompt)
+        agentic = session.mode == MODE_AUTO_APPROVE
+
+        async for token in self._runner(
+            self._config, session.model_id, agentic, session.cwd, text
+        ):
+            await self._conn.session_update(
+                session_id=session_id,
+                update=update_agent_message(text_block(token)),
+            )
+        return PromptResponse(stop_reason="end_turn")
+
+    def _model_option(self, current_value: str) -> SessionConfigOptionSelect:
+        return SessionConfigOptionSelect(
+            id=MODEL_OPTION_ID,
+            name="Model",
+            type="select",
+            category="model",
+            current_value=current_value,
+            options=[
+                SessionConfigSelectOption(value=v, name=v)
+                for v in expand_model_options(self._config.models)
+            ],
+        )
+
+    def _require_session(self, session_id: str) -> _Session:
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise ValueError(f"unknown session: {session_id}")
+        return session
+
+
+def _prompt_text(prompt: list) -> str:
+    parts = []
+    for block in prompt:
+        if isinstance(block, dict):
+            text = block.get("text", "")
+        else:
+            text = getattr(block, "text", "")
+        if text:
+            parts.append(text)
+    return "\n".join(parts)

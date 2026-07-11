@@ -1,0 +1,114 @@
+import pytest
+
+from agy_acp.config import BridgeConfig
+from agy_acp.server import MODE_AUTO_APPROVE, MODE_PLAN, MODEL_OPTION_ID, BridgeAgent
+
+
+def make_config():
+    return BridgeConfig(
+        api_key="sk-test", vertex=False, project=None, location="global",
+        models=("gemini-3.5-flash",),
+    )
+
+
+class FakeConn:
+    def __init__(self):
+        self.updates = []
+
+    async def session_update(self, session_id, update, **kwargs):
+        self.updates.append((session_id, update))
+
+
+def make_agent(tokens=("hello", " world"), fail=None):
+    calls = []
+
+    async def fake_runner(cfg, model_id, agentic, cwd, prompt):
+        calls.append(
+            {"model_id": model_id, "agentic": agentic, "cwd": cwd, "prompt": prompt}
+        )
+        if fail is not None:
+            raise fail
+        for t in tokens:
+            yield t
+
+    agent = BridgeAgent(make_config(), runner=fake_runner)
+    conn = FakeConn()
+    agent.on_connect(conn)
+    return agent, conn, calls
+
+
+async def new_session(agent):
+    resp = await agent.new_session(cwd="/repo")
+    return resp
+
+
+async def test_initialize_echoes_protocol_version():
+    agent, _, _ = make_agent()
+    resp = await agent.initialize(protocol_version=1)
+    assert resp.protocol_version == 1
+
+
+async def test_new_session_advertises_modes_and_models():
+    agent, _, _ = make_agent()
+    resp = await new_session(agent)
+    assert resp.session_id
+    mode_ids = [m.id for m in resp.modes.available_modes]
+    assert MODE_PLAN in mode_ids and MODE_AUTO_APPROVE in mode_ids
+    assert resp.modes.current_mode_id == MODE_PLAN
+
+    model_opt = resp.config_options[0]
+    assert model_opt.id == MODEL_OPTION_ID
+    assert model_opt.category == "model"
+    values = [o.value for o in model_opt.options]
+    assert "gemini-3.5-flash" in values
+    assert "gemini-3.5-flash:high" in values
+    assert model_opt.current_value == "gemini-3.5-flash"
+
+
+async def test_prompt_streams_tokens_and_ends_turn():
+    agent, conn, calls = make_agent()
+    sess = await new_session(agent)
+    resp = await agent.prompt(
+        session_id=sess.session_id,
+        prompt=[{"type": "text", "text": "review this"}],
+    )
+    assert resp.stop_reason == "end_turn"
+    assert len(conn.updates) == 2
+    assert calls[0]["model_id"] == "gemini-3.5-flash"  # default = first model
+    assert calls[0]["agentic"] is False
+    assert calls[0]["cwd"] == "/repo"
+    assert calls[0]["prompt"] == "review this"
+
+
+async def test_set_config_option_selects_model():
+    agent, _, calls = make_agent()
+    sess = await new_session(agent)
+    await agent.set_config_option(
+        config_id=MODEL_OPTION_ID, session_id=sess.session_id,
+        value="gemini-3.5-flash:high",
+    )
+    await agent.prompt(session_id=sess.session_id, prompt=[{"type": "text", "text": "x"}])
+    assert calls[0]["model_id"] == "gemini-3.5-flash:high"
+
+
+async def test_set_session_mode_auto_approve_is_agentic():
+    agent, _, calls = make_agent()
+    sess = await new_session(agent)
+    await agent.set_session_mode(session_id=sess.session_id, mode_id=MODE_AUTO_APPROVE)
+    await agent.prompt(session_id=sess.session_id, prompt=[{"type": "text", "text": "x"}])
+    assert calls[0]["agentic"] is True
+
+
+async def test_prompt_failure_raises_with_message():
+    agent, _, _ = make_agent(fail=RuntimeError("model gemini-x was not found"))
+    sess = await new_session(agent)
+    with pytest.raises(Exception, match="was not found"):
+        await agent.prompt(
+            session_id=sess.session_id, prompt=[{"type": "text", "text": "x"}]
+        )
+
+
+async def test_unknown_session_rejected():
+    agent, _, _ = make_agent()
+    with pytest.raises(Exception, match="unknown session"):
+        await agent.prompt(session_id="nope", prompt=[{"type": "text", "text": "x"}])
