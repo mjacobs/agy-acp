@@ -8,6 +8,7 @@ session/prompt. One SDK chat call per prompt.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -69,6 +70,12 @@ class BridgeAgent(Agent):
         # request as an independent asyncio task, so a cancel CAN arrive
         # while prompt() is streaming.
         self._active: dict[str, asyncio.Task] = {}
+        # Sessions whose in-flight prompt was cancelled by session/cancel.
+        # Distinguishes a bridge-initiated cancel (report as a normal
+        # PromptResponse with stop_reason="cancelled") from EXTERNAL
+        # cancellation of the prompt() task itself (shutdown, disconnect,
+        # upstream teardown), which must propagate as CancelledError.
+        self._cancel_requested: set[str] = set()
         self._conn = None
 
     def on_connect(self, conn) -> None:
@@ -129,6 +136,16 @@ class BridgeAgent(Agent):
                 "prompt() called before on_connect(); no ACP connection bound"
             )
         session = self._require_session(session_id)
+        # One prompt in flight per session: a second prompt would overwrite
+        # the tracked task and leave the first SDK stream untracked (orphaned
+        # generation, uncancellable). Rejecting is safe for the primary client
+        # (roborev runs one prompt per bridge process); queueing would add
+        # state for a case that shouldn't occur.
+        existing = self._active.get(session_id)
+        if existing is not None and not existing.done():
+            raise _invalid_params(
+                f"a prompt is already in flight for session {session_id}"
+            )
         text = _prompt_text(prompt)
         agentic = session.mode == MODE_AUTO_APPROVE
 
@@ -158,17 +175,26 @@ class BridgeAgent(Agent):
             else:
                 await task
         except asyncio.TimeoutError as exc:
+            # Only translate a genuine wait_for expiry. On expiry wait_for
+            # CANCELS the inner task before raising, so task.cancelled() is
+            # True. A TimeoutError raised INSIDE the stream/session_update
+            # leaves the task uncancelled (it finished with that exception) —
+            # let it surface as its own failure instead of masking it with a
+            # bogus "prompt timed out after Ns".
+            if not task.cancelled():
+                raise
             message = f"prompt timed out after {timeout}s"
             raise RequestError(
                 -32603, message, {"details": message}
             ) from exc
         except asyncio.CancelledError:
-            # A session/cancel cancels this inner task (not the prompt request
-            # itself), so we return a normal PromptResponse with
-            # stop_reason="cancelled" rather than erroring. Guard on
-            # task.cancelled() so an outer cancellation (e.g. shutdown) that
-            # merely propagates through `await task` is re-raised, not masked.
-            if task.cancelled():
+            # Only a bridge-initiated session/cancel (which cancels the inner
+            # task, not the prompt request itself) is reported as a normal
+            # PromptResponse with stop_reason="cancelled". External
+            # cancellation of this prompt() task (shutdown, disconnect,
+            # upstream teardown) must propagate, not be misreported as a
+            # graceful cancel.
+            if session_id in self._cancel_requested and task.cancelled():
                 return PromptResponse(stop_reason="cancelled")
             raise
         except BridgeError as exc:
@@ -181,8 +207,17 @@ class BridgeAgent(Agent):
                 -32603, message, {"details": message}
             ) from exc
         finally:
+            self._cancel_requested.discard(session_id)
             if self._active.get(session_id) is task:
                 del self._active[session_id]
+            # External cancellation on the unbounded path can leave the inner
+            # task still running (plain `await task` does not cancel it the
+            # way wait_for does); stop it before closing the stream so the
+            # SDK turn is never orphaned.
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
             # Safe no-op once the stream is exhausted; on cancel it throws
             # GeneratorExit into the suspended runner so its `async with
             # Agent(...)` cleanup (and ChatResponse.cancel()) runs.
@@ -194,6 +229,10 @@ class BridgeAgent(Agent):
         # or unknown session is a safe no-op (no active task tracked).
         task = self._active.get(session_id)
         if task is not None and not task.done():
+            # Record that THIS cancellation is bridge-initiated before
+            # cancelling, so prompt() can tell it apart from external
+            # cancellation of its own task.
+            self._cancel_requested.add(session_id)
             task.cancel()
 
     def _model_option(self, current_value: str) -> SessionConfigOptionSelect:

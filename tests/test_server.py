@@ -230,6 +230,115 @@ async def test_cancel_returns_cancelled_stop_reason():
     assert sess.session_id not in agent._active
 
 
+@pytest.mark.parametrize("timeout_seconds", [1800, 0])
+async def test_external_cancellation_propagates(timeout_seconds):
+    """Cancelling the prompt() task itself (shutdown/disconnect/teardown) is
+    NOT a session/cancel: it must propagate as CancelledError, not be
+    misreported as stop_reason="cancelled". Covers both the wait_for-bounded
+    and the unbounded (timeout=0) paths."""
+    started = asyncio.Event()
+    blocked = asyncio.Event()  # never set: the runner blocks until cancelled
+    cleaned_up = asyncio.Event()
+
+    async def blocking_runner(cfg, model_id, agentic, cwd, prompt):
+        try:
+            yield "partial"
+            started.set()
+            await blocked.wait()
+        finally:
+            cleaned_up.set()
+
+    agent = BridgeAgent(
+        make_config(timeout_seconds=timeout_seconds), runner=blocking_runner
+    )
+    conn = FakeConn()
+    agent.on_connect(conn)
+    sess = await agent.new_session(cwd="/repo")
+
+    prompt_task = asyncio.ensure_future(
+        agent.prompt(
+            session_id=sess.session_id,
+            prompt=[{"type": "text", "text": "review this"}],
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+
+    prompt_task.cancel()  # external: not via agent.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(prompt_task, timeout=2)
+    assert prompt_task.cancelled()
+    # the SDK stream was still torn down (no orphaned generation)
+    assert cleaned_up.is_set()
+    assert sess.session_id not in agent._active
+
+
+async def test_concurrent_prompt_same_session_rejected():
+    from acp.exceptions import RequestError
+
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+
+    async def blocking_runner(cfg, model_id, agentic, cwd, prompt):
+        yield "partial"
+        started.set()
+        await blocked.wait()
+
+    agent = BridgeAgent(make_config(), runner=blocking_runner)
+    conn = FakeConn()
+    agent.on_connect(conn)
+    sess = await agent.new_session(cwd="/repo")
+
+    first = asyncio.ensure_future(
+        agent.prompt(
+            session_id=sess.session_id,
+            prompt=[{"type": "text", "text": "block"}],
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+
+    # A second prompt while one is in flight is rejected, and the rejection
+    # must not disturb the tracked first prompt.
+    with pytest.raises(RequestError) as excinfo:
+        await agent.prompt(
+            session_id=sess.session_id,
+            prompt=[{"type": "text", "text": "again"}],
+        )
+    assert excinfo.value.code == -32602
+    assert "already in flight" in str(excinfo.value)
+    assert sess.session_id in agent._active
+
+    # The first prompt still cancels cleanly afterwards.
+    await agent.cancel(session_id=sess.session_id)
+    resp = await asyncio.wait_for(first, timeout=2)
+    assert resp.stop_reason == "cancelled"
+
+
+async def test_inner_timeout_error_not_masked_as_prompt_timeout():
+    """A TimeoutError raised INSIDE the stream (e.g. a network read timeout)
+    must surface as its own failure, not be rewritten to the bridge's
+    "prompt timed out after Ns" message."""
+    from acp.exceptions import RequestError
+
+    async def inner_timeout_runner(cfg, model_id, agentic, cwd, prompt):
+        raise asyncio.TimeoutError("backend read timed out")
+        yield  # pragma: no cover - makes this an async generator
+
+    agent = BridgeAgent(
+        make_config(timeout_seconds=1800), runner=inner_timeout_runner
+    )
+    conn = FakeConn()
+    agent.on_connect(conn)
+    sess = await agent.new_session(cwd="/repo")
+
+    with pytest.raises(asyncio.TimeoutError) as excinfo:
+        await agent.prompt(
+            session_id=sess.session_id,
+            prompt=[{"type": "text", "text": "x"}],
+        )
+    assert not isinstance(excinfo.value, RequestError)
+    assert "timed out after" not in str(excinfo.value)
+
+
 async def test_cancel_idle_session_is_noop():
     agent, _, _ = make_agent()
     sess = await new_session(agent)
