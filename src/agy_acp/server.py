@@ -149,8 +149,19 @@ class BridgeAgent(Agent):
 
         task = asyncio.ensure_future(_consume())
         self._active[session_id] = task
+        timeout = self._config.timeout_seconds
         try:
-            await task
+            if timeout and timeout > 0:
+                # Bound the whole prompt (streaming loop included). On expiry
+                # wait_for cancels `task`, which unwinds the runner's cleanup.
+                await asyncio.wait_for(task, timeout)
+            else:
+                await task
+        except asyncio.TimeoutError as exc:
+            message = f"prompt timed out after {timeout}s"
+            raise RequestError(
+                -32603, message, {"details": message}
+            ) from exc
         except asyncio.CancelledError:
             # A session/cancel cancels this inner task (not the prompt request
             # itself), so we return a normal PromptResponse with

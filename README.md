@@ -36,6 +36,16 @@ Models advertised to the client (roborev requires exact membership):
 export AGY_ACP_MODELS="gemini-3.5-flash,gemini-3.1-pro-preview"  # default
 ```
 
+Whole-prompt timeout (seconds), a safety bound on the entire `agent.chat`
+turn so a wedged SDK/backend call surfaces a clear error instead of hanging:
+
+```bash
+export AGY_ACP_TIMEOUT_SECONDS=1800   # default (30m, matches review workloads)
+```
+
+Unset uses the 1800s default; `0` disables the bound entirely. On expiry the
+prompt fails with `prompt timed out after Ns`.
+
 Every model is also advertised with thinking-level variants:
 `NAME:minimal|low|medium|high|extra_high` (e.g. `gemini-3.5-flash:high`).
 `:extra_high` currently falls back to `high` with a stderr note — SDK 0.1.6's

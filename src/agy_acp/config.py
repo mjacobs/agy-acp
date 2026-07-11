@@ -7,6 +7,10 @@ from typing import Mapping
 
 DEFAULT_MODELS: tuple[str, ...] = ("gemini-3.5-flash", "gemini-3.1-pro-preview")
 DEFAULT_LOCATION = "global"
+# Generous default bound on a whole prompt, matching review workloads
+# (roborev's own agy invocation uses a 30-minute print-timeout). Set
+# AGY_ACP_TIMEOUT_SECONDS=0 to disable the bound entirely.
+DEFAULT_TIMEOUT_SECONDS = 1800
 
 
 class ConfigError(Exception):
@@ -20,6 +24,8 @@ class BridgeConfig:
     project: str | None
     location: str
     models: tuple[str, ...]
+    # Whole-prompt timeout in seconds; 0 means no bound.
+    timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "BridgeConfig":
@@ -38,6 +44,23 @@ class BridgeConfig:
         else:
             models = DEFAULT_MODELS
 
+        timeout_raw = env.get("AGY_ACP_TIMEOUT_SECONDS", "")
+        if timeout_raw.strip():
+            try:
+                timeout_seconds = int(timeout_raw.strip())
+            except ValueError as exc:
+                raise ConfigError(
+                    "AGY_ACP_TIMEOUT_SECONDS must be an integer number of "
+                    f"seconds (0 disables), got {timeout_raw!r}"
+                ) from exc
+            if timeout_seconds < 0:
+                raise ConfigError(
+                    "AGY_ACP_TIMEOUT_SECONDS must be >= 0 (0 disables the "
+                    "bound)"
+                )
+        else:
+            timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+
         if vertex and not project:
             raise ConfigError(
                 "AGY_ACP_VERTEX is set but AGY_ACP_PROJECT is missing"
@@ -54,4 +77,5 @@ class BridgeConfig:
             project=project,
             location=location,
             models=models,
+            timeout_seconds=timeout_seconds,
         )

@@ -6,10 +6,10 @@ from agy_acp.config import BridgeConfig
 from agy_acp.server import MODE_AUTO_APPROVE, MODE_PLAN, MODEL_OPTION_ID, BridgeAgent
 
 
-def make_config():
+def make_config(timeout_seconds=1800):
     return BridgeConfig(
         api_key="sk-test", vertex=False, project=None, location="global",
-        models=("gemini-3.5-flash",),
+        models=("gemini-3.5-flash",), timeout_seconds=timeout_seconds,
     )
 
 
@@ -277,6 +277,52 @@ async def test_prompt_after_cancel_still_works():
         prompt=[{"type": "text", "text": "ok"}],
     )
     assert second.stop_reason == "end_turn"
+
+
+async def test_prompt_times_out_with_clear_error():
+    from acp.exceptions import RequestError
+
+    blocked = asyncio.Event()  # never set: the runner blocks past the timeout
+    cleaned_up = asyncio.Event()
+
+    async def slow_runner(cfg, model_id, agentic, cwd, prompt):
+        try:
+            await blocked.wait()
+            yield "never"
+        finally:
+            cleaned_up.set()
+
+    # Tiny timeout so the bound trips quickly (float is fine for wait_for).
+    agent = BridgeAgent(make_config(timeout_seconds=0.05), runner=slow_runner)
+    conn = FakeConn()
+    agent.on_connect(conn)
+    sess = await agent.new_session(cwd="/repo")
+
+    with pytest.raises(RequestError) as excinfo:
+        await agent.prompt(
+            session_id=sess.session_id,
+            prompt=[{"type": "text", "text": "review this"}],
+        )
+    err = excinfo.value
+    assert "timed out after" in str(err)
+    assert "timed out after" in err.data["details"]
+    # the SDK stream was closed on timeout (no orphaned generation)
+    assert cleaned_up.is_set()
+    assert sess.session_id not in agent._active
+
+
+async def test_prompt_zero_timeout_is_unbounded():
+    async def quick_runner(cfg, model_id, agentic, cwd, prompt):
+        yield "done"
+
+    agent = BridgeAgent(make_config(timeout_seconds=0), runner=quick_runner)
+    conn = FakeConn()
+    agent.on_connect(conn)
+    sess = await agent.new_session(cwd="/repo")
+    resp = await agent.prompt(
+        session_id=sess.session_id, prompt=[{"type": "text", "text": "x"}]
+    )
+    assert resp.stop_reason == "end_turn"
 
 
 async def test_fake_output_runner():

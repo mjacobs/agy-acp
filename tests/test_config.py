@@ -1,6 +1,12 @@
 import pytest
 
-from agy_acp.config import DEFAULT_LOCATION, DEFAULT_MODELS, BridgeConfig, ConfigError
+from agy_acp.config import (
+    DEFAULT_LOCATION,
+    DEFAULT_MODELS,
+    DEFAULT_TIMEOUT_SECONDS,
+    BridgeConfig,
+    ConfigError,
+)
 
 
 def test_from_env_api_key():
@@ -62,3 +68,36 @@ def test_from_env_no_auth_raises():
 def test_from_env_vertex_without_project_raises():
     with pytest.raises(ConfigError, match="AGY_ACP_PROJECT"):
         BridgeConfig.from_env({"AGY_ACP_VERTEX": "1"})
+
+
+def test_timeout_defaults_when_unset():
+    cfg = BridgeConfig.from_env({"GEMINI_API_KEY": "k"})
+    assert cfg.timeout_seconds == DEFAULT_TIMEOUT_SECONDS
+
+
+def test_timeout_explicit_value():
+    cfg = BridgeConfig.from_env(
+        {"GEMINI_API_KEY": "k", "AGY_ACP_TIMEOUT_SECONDS": "42"}
+    )
+    assert cfg.timeout_seconds == 42
+
+
+def test_timeout_zero_disables():
+    cfg = BridgeConfig.from_env(
+        {"GEMINI_API_KEY": "k", "AGY_ACP_TIMEOUT_SECONDS": "0"}
+    )
+    assert cfg.timeout_seconds == 0
+
+
+def test_timeout_non_integer_raises():
+    with pytest.raises(ConfigError, match="AGY_ACP_TIMEOUT_SECONDS"):
+        BridgeConfig.from_env(
+            {"GEMINI_API_KEY": "k", "AGY_ACP_TIMEOUT_SECONDS": "soon"}
+        )
+
+
+def test_timeout_negative_raises():
+    with pytest.raises(ConfigError, match=">= 0"):
+        BridgeConfig.from_env(
+            {"GEMINI_API_KEY": "k", "AGY_ACP_TIMEOUT_SECONDS": "-5"}
+        )
