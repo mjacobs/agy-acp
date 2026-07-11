@@ -1,6 +1,6 @@
 [project]
 name = "agy-acp"
-version = "0.1.0"
+version = "0.1.1"
 description = "ACP stdio bridge exposing the Google Antigravity SDK to ACP clients (roborev, Zed, ...)"
 license = "MIT"
 license-files = ["LICENSE"]
