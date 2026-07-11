@@ -54,12 +54,27 @@ model = "gemini-3.5-flash"
 Then `agent = "agy-sdk"` anywhere roborev routes agents (default agent,
 per-workflow agents, backup agents, panel members).
 
-Smoke-test the wiring without API calls:
+Smoke-test the wiring without API calls. Env vars set on the `roborev`
+command line do **not** reach the bridge the daemon spawns (see the
+env-var gotcha below), so configure a fake-output agent that carries them
+via the `env` wrapper:
+
+```toml
+# ~/.roborev/config.toml or per-repo .roborev.toml
+[acp]
+name = "agy-smoke"
+command = "env"
+args = ["AGY_ACP_FAKE_OUTPUT=hello from the bridge", "GEMINI_API_KEY=fake", "agy-acp"]
+model = "gemini-3.5-flash"
+```
 
 ```bash
-AGY_ACP_FAKE_OUTPUT="hello from the bridge" GEMINI_API_KEY=fake \
-  roborev review --agent agy-sdk --panel none --wait HEAD
+roborev review --agent agy-smoke --panel none --model gemini-3.5-flash --wait HEAD
 ```
+
+Set `AGY_ACP_FAKE_OUTPUT` to `ERROR:some message` to exercise the failure
+path instead — the bridge surfaces `some message` as the prompt's JSON-RPC
+error without any SDK call.
 
 ### Gotchas learned from a real end-to-end run
 

@@ -12,10 +12,15 @@ import pytest
 from agy_acp.config import BridgeConfig
 from agy_acp.sdk_runner import BridgeError, run_prompt
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AGY_ACP_RUN_INTEGRATION") != "1",
-    reason="integration tests disabled (set AGY_ACP_RUN_INTEGRATION=1)",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        os.environ.get("AGY_ACP_RUN_INTEGRATION") != "1",
+        reason="integration tests disabled (set AGY_ACP_RUN_INTEGRATION=1)",
+    ),
+    # Live Vertex calls can exceed the global 60s ini timeout; give them room
+    # regardless of whether a CLI --timeout flag is passed.
+    pytest.mark.timeout(300),
+]
 
 
 def cfg() -> BridgeConfig:

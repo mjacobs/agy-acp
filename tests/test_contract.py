@@ -11,13 +11,17 @@ import json
 import os
 import sys
 
-import pytest
+# Strip developer AGY_ACP_* state (AGY_ACP_MODELS, AGY_ACP_VERTEX, ...) so it
+# can't leak into the spawned bridge and break assertions; overlay only what
+# each test sets explicitly.
+_BASE_ENV = {k: v for k, v in os.environ.items() if not k.startswith("AGY_ACP_")}
 
-ENV = {
-    **os.environ,
-    "GEMINI_API_KEY": "fake-key-for-contract-test",
-    "AGY_ACP_FAKE_OUTPUT": "LGTM. verdict: pass",
-}
+
+def make_env(**overrides: str) -> dict:
+    return {**_BASE_ENV, "GEMINI_API_KEY": "fake-key-for-contract-test", **overrides}
+
+
+ENV = make_env(AGY_ACP_FAKE_OUTPUT="LGTM. verdict: pass")
 
 
 async def rpc(proc, id_, method, params):
@@ -36,13 +40,26 @@ async def read_until_id(proc, id_, notifications):
         notifications.append(msg)
 
 
-async def test_roborev_sequence():
-    proc = await asyncio.create_subprocess_exec(
+async def _spawn(env):
+    return await asyncio.create_subprocess_exec(
         sys.executable, "-m", "agy_acp.main",
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        env=ENV,
+        env=env,
     )
+
+
+async def _shutdown(proc):
+    proc.stdin.close()
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+
+
+async def test_roborev_sequence():
+    proc = await _spawn(ENV)
     notifications = []
     try:
         # 1. initialize — mirrors roborev's InitializeRequest
@@ -109,22 +126,14 @@ async def test_roborev_sequence():
         )
         assert text == "LGTM. verdict: pass"
     finally:
-        proc.stdin.close()
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=5)
-        except asyncio.TimeoutError:
-            proc.kill()
+        await _shutdown(proc)
 
 
-async def test_unknown_model_value_still_accepted_at_prompt_time():
+async def test_unknown_model_value_accepted_at_set_time():
     """roborev validates membership client-side; the bridge accepts any
-    set value and lets the SDK fail at prompt time — no double validation."""
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "agy_acp.main",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        env=ENV,
-    )
+    value at session/set_config_option time and lets the SDK fail later —
+    no double validation."""
+    proc = await _spawn(ENV)
     notifications = []
     try:
         await rpc(proc, 0, "initialize", {"protocolVersion": 1})
@@ -138,8 +147,35 @@ async def test_unknown_model_value_still_accepted_at_prompt_time():
         resp = await read_until_id(proc, 2, notifications)
         assert "error" not in resp
     finally:
-        proc.stdin.close()
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=5)
-        except asyncio.TimeoutError:
-            proc.kill()
+        await _shutdown(proc)
+
+
+async def test_prompt_error_surfaces_message_over_wire():
+    """A BridgeError raised during session/prompt must reach the client as a
+    JSON-RPC error whose message carries the real SDK text (not a generic
+    "Internal error"), so roborev can match on it. Driven via the fake
+    runner's ``ERROR:`` value form — no SDK call."""
+    sdk_message = "model gemini-x was not found"
+    env = make_env(AGY_ACP_FAKE_OUTPUT=f"ERROR:{sdk_message}")
+    proc = await _spawn(env)
+    notifications = []
+    try:
+        await rpc(proc, 0, "initialize", {"protocolVersion": 1})
+        await read_until_id(proc, 0, notifications)
+        await rpc(proc, 1, "session/new", {"cwd": "/tmp", "mcpServers": []})
+        new = await read_until_id(proc, 1, notifications)
+        session_id = new["result"]["sessionId"]
+
+        await rpc(proc, 2, "session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": "Review the code changes."}],
+        })
+        resp = await read_until_id(proc, 2, notifications)
+        assert "error" in resp, f"expected a JSON-RPC error, got: {resp}"
+        error = resp["error"]
+        # Real text must appear where clients read it: the error message,
+        # with data.details as a secondary carrier.
+        assert sdk_message in error["message"], error
+        assert sdk_message in error.get("data", {}).get("details", ""), error
+    finally:
+        await _shutdown(proc)
