@@ -101,3 +101,25 @@ def test_timeout_negative_raises():
         BridgeConfig.from_env(
             {"GEMINI_API_KEY": "k", "AGY_ACP_TIMEOUT_SECONDS": "-5"}
         )
+
+
+def test_dual_auth_warns_vertex_wins(capsys):
+    cfg = BridgeConfig.from_env(
+        {
+            "GEMINI_API_KEY": "k",
+            "AGY_ACP_VERTEX": "1",
+            "AGY_ACP_PROJECT": "p",
+        }
+    )
+    # Vertex takes precedence, but the API key is still recorded.
+    assert cfg.vertex is True
+    assert cfg.api_key == "k"
+    err = capsys.readouterr().err
+    assert "GEMINI_API_KEY" in err and "AGY_ACP_VERTEX" in err
+    assert "Vertex" in err
+    assert "ignored" in err
+
+
+def test_no_dual_auth_warning_when_only_one_set(capsys):
+    BridgeConfig.from_env({"GEMINI_API_KEY": "k"})
+    assert capsys.readouterr().err == ""

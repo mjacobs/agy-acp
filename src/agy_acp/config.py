@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from typing import Mapping
 
@@ -69,6 +70,14 @@ class BridgeConfig:
             raise ConfigError(
                 "no auth configured: set GEMINI_API_KEY, or AGY_ACP_VERTEX=1 "
                 "with AGY_ACP_PROJECT (uses Application Default Credentials)"
+            )
+        if vertex and api_key:
+            # Both are set but the SDK branch uses Vertex (sdk_runner) and
+            # silently ignores the API key. Make the precedence visible.
+            print(
+                "agy-acp: both GEMINI_API_KEY and AGY_ACP_VERTEX are set; "
+                "using Vertex AI (GEMINI_API_KEY ignored)",
+                file=sys.stderr,
             )
 
         return cls(
