@@ -226,10 +226,12 @@ needed. The plan-mode policy set is `[policy.deny("*")] + [policy.allow(t) for t
 in BuiltinTools.read_only()]` (deny-first, then re-allow the SDK's canonical
 read-only tools including `view_file`/`finish`). Against real Vertex,
 `test_readonly_can_read_files` passes: the model reads `answer.txt` from the
-workspace and returns the magic word `xyzzy`. So the SDK evaluates the policy
-list such that a later, more-specific `allow(view_file)` overrides the earlier
-blanket `deny("*")` — deny-then-allow ordering is correct and reads are
-permitted. Writes stay blocked: `test_readonly_cannot_write_files` confirms the
+workspace and returns the magic word `xyzzy`. Mechanism (per the SDK's
+`hooks/policy.py` docstring): precedence is specificity-based, not list-order
+based — Specific Deny > Specific Ask > Specific Allow > Wildcard Deny >
+Wildcard Ask > Wildcard Allow — so the specific `allow(view_file)` beats the
+wildcard `deny("*")` regardless of position. Reads are permitted.
+Writes stay blocked: `test_readonly_cannot_write_files` confirms the
 model does not create `pwned.txt` (write/exec tools remain denied). No change to
 `_READONLY_POLICIES` ordering was required.
 
