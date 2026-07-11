@@ -10,6 +10,14 @@ legacy `gemini` CLI is unavailable to most users. This bridge restores
 API-key and Vertex users, with clean output — model reasoning stays on
 the SDK's separate thoughts stream and never contaminates results.
 
+> **Subscription (OAuth) users cannot use this bridge.** The
+> `google-antigravity` SDK only authenticates via an API key or Vertex AI
+> (Application Default Credentials) — there is no OAuth/subscription-login
+> path. If you use Antigravity/Gemini through a consumer subscription (no
+> `GEMINI_API_KEY`, no GCP project), the plain `agy` CLI is your route,
+> though it can only run its default model — model selection is exactly
+> what this bridge exists to restore for API-key and Vertex users.
+
 ## Install
 
 ```bash
