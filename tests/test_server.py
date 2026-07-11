@@ -112,3 +112,11 @@ async def test_unknown_session_rejected():
     agent, _, _ = make_agent()
     with pytest.raises(Exception, match="unknown session"):
         await agent.prompt(session_id="nope", prompt=[{"type": "text", "text": "x"}])
+
+
+async def test_fake_output_runner():
+    from agy_acp.main import make_runner
+
+    runner = make_runner({"AGY_ACP_FAKE_OUTPUT": "canned review"})
+    out = [t async for t in runner(make_config(), "m", False, "/repo", "p")]
+    assert out == ["canned review"]
