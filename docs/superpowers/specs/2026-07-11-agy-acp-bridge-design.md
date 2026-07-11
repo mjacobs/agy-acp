@@ -196,7 +196,7 @@ warranted.
 ## Appendix A: Spike results (2026-07-11)
 
 Environment: uv + Python 3.13, `google-antigravity==0.1.6`, Vertex project
-`agent-bao`, location `global`, fresh ADC.
+a test GCP project, location `global`, fresh ADC.
 
 | Test | Result |
 |---|---|
@@ -215,7 +215,7 @@ in response`.
 ## Appendix B: Integration findings (2026-07-11)
 
 Real Vertex integration suite (`tests/test_integration.py`, gated by
-`AGY_ACP_RUN_INTEGRATION=1`), run against project `agent-bao`, location
+`AGY_ACP_RUN_INTEGRATION=1`), run against project a test GCP project, location
 `global`, fresh ADC, `google-antigravity==0.1.6`. All 6 tests pass; results
 below were stable across two consecutive runs.
 

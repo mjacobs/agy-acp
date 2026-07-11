@@ -22,7 +22,7 @@
 - Never forward `response.thoughts`; iterate the response object directly (text tokens only).
 - Env config surface: `GEMINI_API_KEY`, `AGY_ACP_VERTEX`, `AGY_ACP_PROJECT`, `AGY_ACP_LOCATION`, `AGY_ACP_MODELS`; test hook `AGY_ACP_FAKE_OUTPUT`; integration gate `AGY_ACP_RUN_INTEGRATION=1`.
 - Commit trailer: `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>`; NO `Claude-Session:` trailer.
-- Integration tests hit the real Vertex project `agent-bao`, location `global` — run them generously today (expiring credit), gated off by default in CI.
+- Integration tests hit the real Vertex project `test-project`, location `global` — run them generously today (expiring credit), gated off by default in CI.
 
 ## File Structure
 
@@ -128,10 +128,10 @@ def test_from_env_api_key():
 
 def test_from_env_vertex():
     cfg = BridgeConfig.from_env(
-        {"AGY_ACP_VERTEX": "1", "AGY_ACP_PROJECT": "agent-bao"}
+        {"AGY_ACP_VERTEX": "1", "AGY_ACP_PROJECT": "test-project"}
     )
     assert cfg.vertex is True
-    assert cfg.project == "agent-bao"
+    assert cfg.project == "test-project"
     assert cfg.location == "global"
     assert cfg.api_key is None
 
@@ -378,7 +378,7 @@ from agy_acp.sdk_runner import BridgeError, add_remediation_hint, build_agent_co
 
 def vertex_cfg(models=("gemini-3.5-flash",)):
     return BridgeConfig(
-        api_key=None, vertex=True, project="agent-bao", location="global", models=models
+        api_key=None, vertex=True, project="test-project", location="global", models=models
     )
 
 
@@ -392,7 +392,7 @@ def api_cfg():
 def test_build_vertex_readonly():
     config = build_agent_config(vertex_cfg(), "gemini-3.5-flash", agentic=False, cwd="/repo")
     assert config.vertex is True
-    assert config.project == "agent-bao"
+    assert config.project == "test-project"
     assert config.location == "global"
     assert config.model == "gemini-3.5-flash"
     assert config.workspaces == ["/repo"]
@@ -663,7 +663,7 @@ async def test_bogus_model_raises_bridge_error():
 
 Run:
 ```bash
-AGY_ACP_RUN_INTEGRATION=1 AGY_ACP_VERTEX=1 AGY_ACP_PROJECT=agent-bao \
+AGY_ACP_RUN_INTEGRATION=1 AGY_ACP_VERTEX=1 AGY_ACP_PROJECT=test-project \
   uv run pytest tests/test_integration.py -v -x --timeout=300 2>&1 | tail -30
 ```
 (add `pytest-timeout` to dev deps if not present: `uv add --group dev pytest-timeout`)
@@ -1302,7 +1302,7 @@ Expected: review completes with output "fake review output". This validates the 
 
 - [ ] **Step 3: Real review with Vertex**
 
-Ensure the daemon environment has: `AGY_ACP_VERTEX=1 AGY_ACP_PROJECT=agent-bao` (and NO `AGY_ACP_FAKE_OUTPUT`). Then:
+Ensure the daemon environment has: `AGY_ACP_VERTEX=1 AGY_ACP_PROJECT=test-project` (and NO `AGY_ACP_FAKE_OUTPUT`). Then:
 
 ```bash
 cd /tmp/agy-acp-e2e

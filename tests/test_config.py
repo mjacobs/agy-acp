@@ -13,10 +13,10 @@ def test_from_env_api_key():
 
 def test_from_env_vertex():
     cfg = BridgeConfig.from_env(
-        {"AGY_ACP_VERTEX": "1", "AGY_ACP_PROJECT": "agent-bao"}
+        {"AGY_ACP_VERTEX": "1", "AGY_ACP_PROJECT": "test-project"}
     )
     assert cfg.vertex is True
-    assert cfg.project == "agent-bao"
+    assert cfg.project == "test-project"
     assert cfg.location == "global"
     assert cfg.api_key is None
 

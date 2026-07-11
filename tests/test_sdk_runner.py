@@ -6,7 +6,7 @@ from agy_acp.sdk_runner import BridgeError, add_remediation_hint, build_agent_co
 
 def vertex_cfg(models=("gemini-3.5-flash",)):
     return BridgeConfig(
-        api_key=None, vertex=True, project="agent-bao", location="global", models=models
+        api_key=None, vertex=True, project="test-project", location="global", models=models
     )
 
 
@@ -20,7 +20,7 @@ def api_cfg():
 def test_build_vertex_readonly():
     config = build_agent_config(vertex_cfg(), "gemini-3.5-flash", agentic=False, cwd="/repo")
     assert config.vertex is True
-    assert config.project == "agent-bao"
+    assert config.project == "test-project"
     assert config.location == "global"
     assert config.model == "gemini-3.5-flash"
     assert config.workspaces == ["/repo"]
