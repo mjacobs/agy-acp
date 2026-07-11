@@ -459,6 +459,16 @@ def test_make_runner_without_fake_output_returns_real_runner():
     assert make_runner({}) is run_prompt
 
 
+def test_dunder_version_matches_installed_metadata():
+    """Guards against __version__ being re-hardcoded and drifting from
+    pyproject.toml (it is derived from importlib.metadata)."""
+    from importlib.metadata import version
+
+    import agy_acp
+
+    assert agy_acp.__version__ == version("agy-acp")
+
+
 def test_cli_fake_output_still_requires_auth(monkeypatch):
     import os
 
