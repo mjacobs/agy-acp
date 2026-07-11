@@ -24,7 +24,11 @@ class BridgeConfig:
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "BridgeConfig":
         api_key = env.get("GEMINI_API_KEY") or None
-        vertex = env.get("AGY_ACP_VERTEX", "") not in ("", "0", "false")
+        vertex = env.get("AGY_ACP_VERTEX", "").strip().lower() not in (
+            "",
+            "0",
+            "false",
+        )
         project = env.get("AGY_ACP_PROJECT") or None
         location = env.get("AGY_ACP_LOCATION") or DEFAULT_LOCATION
 

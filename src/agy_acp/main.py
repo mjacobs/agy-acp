@@ -10,8 +10,10 @@ from typing import Mapping
 from acp import run_agent
 
 from agy_acp.config import BridgeConfig, ConfigError
-from agy_acp.sdk_runner import run_prompt
+from agy_acp.sdk_runner import BridgeError, run_prompt
 from agy_acp.server import BridgeAgent
+
+_FAKE_ERROR_PREFIX = "ERROR:"
 
 
 def make_runner(env: Mapping[str, str]):
@@ -19,12 +21,20 @@ def make_runner(env: Mapping[str, str]):
 
     The fake keeps contract tests offline and lets users smoke-test their
     roborev [acp] wiring without burning API calls.
+
+    Two value forms:
+      - plain text -> the fake runner yields it as the agent's output.
+      - ``ERROR:<message>`` -> the fake runner raises ``BridgeError`` with
+        ``<message>``, exercising the failure path (how prompt errors are
+        surfaced over ACP) without any SDK call.
     """
     fake = env.get("AGY_ACP_FAKE_OUTPUT")
     if fake is None:
         return run_prompt
 
     async def fake_runner(cfg, model_id, agentic, cwd, prompt):
+        if fake.startswith(_FAKE_ERROR_PREFIX):
+            raise BridgeError(fake[len(_FAKE_ERROR_PREFIX):])
         yield fake
 
     return fake_runner

@@ -48,6 +48,14 @@ async def test_initialize_echoes_protocol_version():
     assert resp.protocol_version == 1
 
 
+async def test_initialize_clamps_to_package_protocol_version():
+    from acp import PROTOCOL_VERSION
+
+    agent, _, _ = make_agent()
+    resp = await agent.initialize(protocol_version=PROTOCOL_VERSION + 5)
+    assert resp.protocol_version == PROTOCOL_VERSION
+
+
 async def test_new_session_advertises_modes_and_models():
     agent, _, _ = make_agent()
     resp = await new_session(agent)
@@ -108,6 +116,34 @@ async def test_prompt_failure_raises_with_message():
         )
 
 
+async def test_prompt_bridge_error_reraised_as_request_error():
+    from acp.exceptions import RequestError
+
+    from agy_acp.sdk_runner import BridgeError
+
+    msg = "model gemini-x was not found"
+    agent, _, _ = make_agent(fail=BridgeError(msg))
+    sess = await new_session(agent)
+    with pytest.raises(RequestError) as excinfo:
+        await agent.prompt(
+            session_id=sess.session_id, prompt=[{"type": "text", "text": "x"}]
+        )
+    err = excinfo.value
+    assert msg in str(err)
+    assert err.data == {"details": msg}
+
+
+async def test_prompt_before_on_connect_raises_clear_error():
+    from agy_acp.server import BridgeAgent
+
+    agent = BridgeAgent(make_config())  # no on_connect
+    sess = await new_session(agent)
+    with pytest.raises(RuntimeError, match="on_connect"):
+        await agent.prompt(
+            session_id=sess.session_id, prompt=[{"type": "text", "text": "x"}]
+        )
+
+
 async def test_unknown_session_rejected():
     agent, _, _ = make_agent()
     with pytest.raises(Exception, match="unknown session"):
@@ -120,6 +156,16 @@ async def test_fake_output_runner():
     runner = make_runner({"AGY_ACP_FAKE_OUTPUT": "canned review"})
     out = [t async for t in runner(make_config(), "m", False, "/repo", "p")]
     assert out == ["canned review"]
+
+
+async def test_fake_output_error_form_raises_bridge_error():
+    from agy_acp.main import make_runner
+    from agy_acp.sdk_runner import BridgeError
+
+    runner = make_runner({"AGY_ACP_FAKE_OUTPUT": "ERROR:model gemini-x was not found"})
+    with pytest.raises(BridgeError, match="model gemini-x was not found"):
+        async for _ in runner(make_config(), "m", False, "/repo", "p"):
+            pass
 
 
 def test_make_runner_without_fake_output_returns_real_runner():

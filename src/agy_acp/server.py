@@ -7,11 +7,12 @@ session/prompt. One SDK chat call per prompt.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
 from acp import (
+    PROTOCOL_VERSION,
     Agent,
     InitializeResponse,
     NewSessionResponse,
@@ -19,6 +20,7 @@ from acp import (
     text_block,
     update_agent_message,
 )
+from acp.exceptions import RequestError
 from acp.schema import (
     SessionConfigOptionSelect,
     SessionConfigSelectOption,
@@ -30,7 +32,7 @@ from acp.schema import (
 
 from agy_acp.config import BridgeConfig
 from agy_acp.models import expand_model_options
-from agy_acp.sdk_runner import run_prompt
+from agy_acp.sdk_runner import BridgeError, run_prompt
 
 MODE_PLAN = "plan"
 MODE_AUTO_APPROVE = "auto-approve"
@@ -42,7 +44,6 @@ class _Session:
     cwd: str
     mode: str = MODE_PLAN
     model_id: str = ""
-    fields: dict = field(default_factory=dict)
 
 
 class BridgeAgent(Agent):
@@ -58,7 +59,12 @@ class BridgeAgent(Agent):
     async def initialize(
         self, protocol_version: int, **kwargs: Any
     ) -> InitializeResponse:
-        return InitializeResponse(protocol_version=protocol_version)
+        # Never advertise a version newer than this build actually speaks:
+        # clamp the client's requested version down to the acp package's own
+        # PROTOCOL_VERSION.
+        return InitializeResponse(
+            protocol_version=min(protocol_version, PROTOCOL_VERSION)
+        )
 
     async def new_session(self, cwd: str, **kwargs: Any) -> NewSessionResponse:
         session_id = uuid4().hex
@@ -100,17 +106,31 @@ class BridgeAgent(Agent):
     async def prompt(
         self, session_id: str, prompt: list, **kwargs: Any
     ) -> PromptResponse:
+        if self._conn is None:
+            raise RuntimeError(
+                "prompt() called before on_connect(); no ACP connection bound"
+            )
         session = self._require_session(session_id)
         text = _prompt_text(prompt)
         agentic = session.mode == MODE_AUTO_APPROVE
 
-        async for token in self._runner(
-            self._config, session.model_id, agentic, session.cwd, text
-        ):
-            await self._conn.session_update(
-                session_id=session_id,
-                update=update_agent_message(text_block(token)),
-            )
+        try:
+            async for token in self._runner(
+                self._config, session.model_id, agentic, session.cwd, text
+            ):
+                await self._conn.session_update(
+                    session_id=session_id,
+                    update=update_agent_message(text_block(token)),
+                )
+        except BridgeError as exc:
+            # acp's connection.py wraps an uncaught exception into a generic
+            # "Internal error" and only tucks str(exc) under data.details. Raise
+            # a RequestError ourselves so the real SDK message lands in the
+            # JSON-RPC error's message (and data.details) where clients read it.
+            message = str(exc)
+            raise RequestError(
+                -32603, message, {"details": message}
+            ) from exc
         return PromptResponse(stop_reason="end_turn")
 
     def _model_option(self, current_value: str) -> SessionConfigOptionSelect:

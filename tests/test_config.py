@@ -42,6 +42,18 @@ def test_from_env_models_override():
     assert cfg.models == ("gemini-3.5-flash", "gemini-9-experimental")
 
 
+def test_from_env_vertex_case_insensitive_falsy():
+    for value in ("FALSE", "False", "false", "0", ""):
+        cfg = BridgeConfig.from_env({"GEMINI_API_KEY": "k", "AGY_ACP_VERTEX": value})
+        assert cfg.vertex is False, value
+
+
+def test_from_env_vertex_case_insensitive_truthy():
+    for value in ("1", "TRUE", "True", "yes", " 1 "):
+        cfg = BridgeConfig.from_env({"AGY_ACP_VERTEX": value, "AGY_ACP_PROJECT": "p"})
+        assert cfg.vertex is True, value
+
+
 def test_from_env_no_auth_raises():
     with pytest.raises(ConfigError, match="auth"):
         BridgeConfig.from_env({})
