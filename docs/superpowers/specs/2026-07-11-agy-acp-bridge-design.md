@@ -276,3 +276,44 @@ rather than a single chat completion. Bogus-model 404s fail fast (~0.45 s).
   fresh `tempfile.mkdtemp()` workspace, which is fully traversable. The
   `tmp_path`-based read-only tests were never affected. No `sdk_runner.py`
   change was made — this is a host/env characteristic, not a bridge defect.
+
+## Appendix C: End-to-end roborev findings (2026-07-11)
+
+Environment: live roborev daemon v0.61.3-5, bridge installed via `uv tool
+install`, scratch repo with per-repo `.roborev.toml` `[acp]` block (env vars
+passed via `command = "env"` + args so the daemon environment is untouched).
+
+Results:
+
+- **Offline wiring smoke**: `AGY_ACP_FAKE_OUTPUT` round-trip through
+  `roborev review --agent agy-sdk --panel none` returned the canned output.
+  Full ACP handshake (initialize → new → set_mode → set_config_option →
+  prompt) verified against the real acp-go-sdk client.
+- **Real Vertex review** (`gemini-3.5-flash`): found the intentional
+  `a - b` bug (high severity, exact location, correct fix) plus a
+  missing-tests finding. Structured markdown output, **no thinking bleed**.
+  ~15 s end to end.
+- **Thinking suffix** (`--model gemini-3.5-flash:high`): works through the
+  full stack; noticeably richer output (diff-formatted fix suggestions);
+  ~23 s.
+
+Operational gotchas discovered (docs material for phase 2):
+
+1. **Global workflow models override `[acp].model`.** With
+   `review_model = 'gpt-5.4'` in the global config, the ACP agent was
+   handed `gpt-5.4`; roborev's client-side `validateConfiguredModel`
+   correctly failed ("model gpt-5.4 is not available"), the job retried
+   3x and then **silently failed over to the backup agent** — the review
+   completed but was served by claude-code, visible only in the daemon
+   log/activity trail. Remedy: pass `--model` explicitly, or set a
+   repo-level model, when global workflow models are configured. The
+   ACP-model fallback in `ModelForSelectedAgent` applies only when no
+   workflow model resolves.
+2. **`--panel none` is required** for a single-agent bridge review when a
+   `default_panel` is configured — otherwise the panel absorbs the run
+   and the `--agent` flag applies only to panel semantics.
+3. Job listings show the agent as `acp` (the canonical ACP agent name),
+   not the configured `[acp].name` (`agy-sdk`).
+4. roborev's retry/failover machinery treats bridge model-validation
+   errors as transient agent errors (3 retries before failover); a
+   mis-advertised model list therefore costs ~10 s before failover.
