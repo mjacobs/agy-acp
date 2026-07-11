@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from agy_acp.config import BridgeConfig
@@ -188,6 +190,93 @@ async def test_unknown_config_option_raises_invalid_params_request_error():
     assert err.code == -32602
     assert "unknown config option: nonsense" in str(err)
     assert "unknown config option: nonsense" in err.data["details"]
+
+
+async def test_cancel_returns_cancelled_stop_reason():
+    started = asyncio.Event()
+    blocked = asyncio.Event()  # never set: the runner blocks forever
+    cleaned_up = asyncio.Event()
+
+    async def blocking_runner(cfg, model_id, agentic, cwd, prompt):
+        try:
+            yield "partial output"
+            started.set()
+            await blocked.wait()  # blocks until the turn is cancelled
+        finally:
+            cleaned_up.set()
+
+    agent = BridgeAgent(make_config(), runner=blocking_runner)
+    conn = FakeConn()
+    agent.on_connect(conn)
+    sess = await agent.new_session(cwd="/repo")
+
+    prompt_task = asyncio.ensure_future(
+        agent.prompt(
+            session_id=sess.session_id,
+            prompt=[{"type": "text", "text": "review this"}],
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+
+    await agent.cancel(session_id=sess.session_id)
+
+    resp = await asyncio.wait_for(prompt_task, timeout=2)
+    assert resp.stop_reason == "cancelled"
+    # the partial chunk streamed before cancellation
+    assert len(conn.updates) == 1
+    # the SDK stream was closed deterministically (no orphaned generation)
+    assert cleaned_up.is_set()
+    # the session is no longer tracked as in-flight
+    assert sess.session_id not in agent._active
+
+
+async def test_cancel_idle_session_is_noop():
+    agent, _, _ = make_agent()
+    sess = await new_session(agent)
+    # No active prompt: cancelling must not raise.
+    await agent.cancel(session_id=sess.session_id)
+
+
+async def test_cancel_unknown_session_is_noop():
+    agent, _, _ = make_agent()
+    # Unknown session id: notification handlers must never raise.
+    await agent.cancel(session_id="does-not-exist")
+
+
+async def test_prompt_after_cancel_still_works():
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+
+    async def flaky_runner(cfg, model_id, agentic, cwd, prompt):
+        if prompt == "block":
+            yield "partial"
+            started.set()
+            await blocked.wait()
+        else:
+            yield "done"
+
+    agent = BridgeAgent(make_config(), runner=flaky_runner)
+    conn = FakeConn()
+    agent.on_connect(conn)
+    sess = await agent.new_session(cwd="/repo")
+
+    task = asyncio.ensure_future(
+        agent.prompt(
+            session_id=sess.session_id,
+            prompt=[{"type": "text", "text": "block"}],
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await agent.cancel(session_id=sess.session_id)
+    first = await asyncio.wait_for(task, timeout=2)
+    assert first.stop_reason == "cancelled"
+
+    # A fresh prompt on the same session completes normally.
+    second = await agent.prompt(
+        session_id=sess.session_id,
+        prompt=[{"type": "text", "text": "ok"}],
+    )
+    assert second.stop_reason == "end_turn"
 
 
 async def test_fake_output_runner():

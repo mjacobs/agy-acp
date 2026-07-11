@@ -8,6 +8,8 @@ stays on the separate response.thoughts stream and is never forwarded
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import sys
 from typing import AsyncIterator
 
@@ -134,8 +136,16 @@ async def run_prompt(
         config = build_agent_config(cfg, model_id, agentic, cwd)
         async with Agent(config) as agent:
             response = await agent.chat(prompt)
-            async for token in response:
-                yield token
+            try:
+                async for token in response:
+                    yield token
+            except (asyncio.CancelledError, GeneratorExit):
+                # Bridge-level cancel or timeout: abort the active SDK turn so
+                # the backend stops generating instead of orphaning the stream.
+                # ChatResponse.cancel() is a safe no-op if already done.
+                with contextlib.suppress(Exception):
+                    await response.cancel()
+                raise
     except BridgeError:
         raise
     except Exception as exc:

@@ -7,6 +7,7 @@ session/prompt. One SDK chat call per prompt.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -63,6 +64,11 @@ class BridgeAgent(Agent):
         self._config = config
         self._runner = runner
         self._sessions: dict[str, _Session] = {}
+        # In-flight prompt consumption task per session, so a concurrent
+        # session/cancel notification can interrupt it. acp dispatches each
+        # request as an independent asyncio task, so a cancel CAN arrive
+        # while prompt() is streaming.
+        self._active: dict[str, asyncio.Task] = {}
         self._conn = None
 
     def on_connect(self, conn) -> None:
@@ -126,14 +132,34 @@ class BridgeAgent(Agent):
         text = _prompt_text(prompt)
         agentic = session.mode == MODE_AUTO_APPROVE
 
-        try:
-            async for token in self._runner(
-                self._config, session.model_id, agentic, session.cwd, text
-            ):
+        # The SDK stream runs in its own task so session/cancel can interrupt
+        # it. Keep a handle to the underlying async generator to close it
+        # deterministically (GC-based aclose is non-deterministic and could
+        # orphan the SDK's backend generation).
+        stream = self._runner(
+            self._config, session.model_id, agentic, session.cwd, text
+        )
+
+        async def _consume() -> None:
+            async for token in stream:
                 await self._conn.session_update(
                     session_id=session_id,
                     update=update_agent_message(text_block(token)),
                 )
+
+        task = asyncio.ensure_future(_consume())
+        self._active[session_id] = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            # A session/cancel cancels this inner task (not the prompt request
+            # itself), so we return a normal PromptResponse with
+            # stop_reason="cancelled" rather than erroring. Guard on
+            # task.cancelled() so an outer cancellation (e.g. shutdown) that
+            # merely propagates through `await task` is re-raised, not masked.
+            if task.cancelled():
+                return PromptResponse(stop_reason="cancelled")
+            raise
         except BridgeError as exc:
             # acp's connection.py wraps an uncaught exception into a generic
             # "Internal error" and only tucks str(exc) under data.details. Raise
@@ -143,7 +169,21 @@ class BridgeAgent(Agent):
             raise RequestError(
                 -32603, message, {"details": message}
             ) from exc
+        finally:
+            if self._active.get(session_id) is task:
+                del self._active[session_id]
+            # Safe no-op once the stream is exhausted; on cancel it throws
+            # GeneratorExit into the suspended runner so its `async with
+            # Agent(...)` cleanup (and ChatResponse.cancel()) runs.
+            await stream.aclose()
         return PromptResponse(stop_reason="end_turn")
+
+    async def cancel(self, session_id: str, **kwargs: Any) -> None:
+        # session/cancel is a fire-and-forget notification. Cancelling an idle
+        # or unknown session is a safe no-op (no active task tracked).
+        task = self._active.get(session_id)
+        if task is not None and not task.done():
+            task.cancel()
 
     def _model_option(self, current_value: str) -> SessionConfigOptionSelect:
         return SessionConfigOptionSelect(
