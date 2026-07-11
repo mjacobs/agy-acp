@@ -120,3 +120,21 @@ async def test_fake_output_runner():
     runner = make_runner({"AGY_ACP_FAKE_OUTPUT": "canned review"})
     out = [t async for t in runner(make_config(), "m", False, "/repo", "p")]
     assert out == ["canned review"]
+
+
+def test_make_runner_without_fake_output_returns_real_runner():
+    from agy_acp.main import make_runner
+    from agy_acp.sdk_runner import run_prompt
+
+    assert make_runner({}) is run_prompt
+
+
+def test_cli_fake_output_still_requires_auth(monkeypatch):
+    import os
+
+    from agy_acp.main import cli
+
+    monkeypatch.setattr(os, "environ", {"AGY_ACP_FAKE_OUTPUT": "x"})
+    with pytest.raises(SystemExit) as excinfo:
+        cli()
+    assert excinfo.value.code == 2
