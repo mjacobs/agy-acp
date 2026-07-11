@@ -101,7 +101,15 @@ Contract notes pinned by roborev's client code:
 
 The thinking suffix exists because roborev never transmits reasoning over
 ACP; a roborev workflow can still pin thinking via the model string, e.g.
-`review_model_thorough = "gemini-3.5-pro:high"`.
+`review_model_thorough = "gemini-3.5-flash:high"`.
+
+**Thinking separation.** The SDK's response object yields only
+conversational text tokens when iterated; model reasoning is exposed on a
+separate `response.thoughts` stream, which the bridge does not forward.
+This structurally prevents the thinking-bleed observed when running
+Gemini through Anthropic-compat proxies (LiteLLM + claude-code agent),
+where reasoning arrives as ordinary text blocks and contaminates review
+output.
 
 Use the **top-level `LocalAgentConfig` shorthand** (`model=`, `vertex=`,
 `project=`, `location=`, `api_key=`), not hand-built `ModelTarget`s: the
@@ -194,7 +202,7 @@ Environment: uv + Python 3.13, `google-antigravity==0.1.6`, Vertex project
 |---|---|
 | `gemini-3.5-flash`, one-shot chat, streaming | OK — 1.7 s total, first token 1.4 s |
 | `gemini-3.1-pro-preview` | OK — 5.5 s, distinct model self-identification |
-| `gemini-3.5-pro` | 404 — model not enabled for project (entitlement, not SDK) |
+| `gemini-3.5-pro` | 404 — model does not exist yet (anticipated but unreleased as of 2026-07) |
 | bogus model name | clean 404 "was not found" error |
 | location `us-central1` | 404 for current models — use `global` |
 | explicit `ModelTarget` + `VertexEndpoint` | spurious "Gemini API key required" validation error — use top-level shorthand |
