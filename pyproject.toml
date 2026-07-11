@@ -1,0 +1,26 @@
+[project]
+name = "agy-acp"
+version = "0.1.0"
+description = "ACP stdio bridge exposing the Google Antigravity SDK to ACP clients (roborev, Zed, ...)"
+requires-python = ">=3.10"
+dependencies = [
+    "google-antigravity==0.1.6",
+    "agent-client-protocol==0.11.0",
+]
+
+[project.scripts]
+agy-acp = "agy_acp.main:cli"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
